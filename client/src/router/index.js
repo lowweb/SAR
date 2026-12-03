@@ -39,6 +39,18 @@ const routes = [
     meta: { requiresAuth: true }
   },
   {
+    path: '/inventory',
+    name: 'InventoryJournal',
+    component: () => import('../views/InventoryJournal.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/inventory/:id',
+    name: 'InventoryDetail',
+    component: () => import('../views/InventoryDetail.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
     path: '/admin/users',
     name: 'AdminUsers',
     component: () => import('../views/admin/UsersManager.vue'),

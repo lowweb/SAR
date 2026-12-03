@@ -31,18 +31,25 @@ router.get('/', authenticate, (req, res) => {
   }
 
   if (equipment_id) { sql += ' AND mh.equipment_id = ?'; params.push(equipment_id); }
-  if (search) {
-    sql += ' AND (e.name LIKE ? OR e.barcode LIKE ? OR mh.comment LIKE ?)';
-    const s = `%${search}%`;
-    params.push(s, s, s);
-  }
   if (date_from) { sql += ' AND mh.moved_at >= ?'; params.push(date_from); }
   if (date_to) { sql += ' AND mh.moved_at <= ?'; params.push(date_to + ' 23:59:59'); }
   if (status_id) { sql += ' AND (mh.from_status_id = ? OR mh.to_status_id = ?)'; params.push(status_id, status_id); }
   if (type_id) { sql += ' AND e.type_id = ?'; params.push(type_id); }
 
   sql += ' ORDER BY mh.moved_at DESC';
-  const items = db.prepare(sql).all(...params);
+  let items = db.prepare(sql).all(...params);
+
+  // SQLite LIKE не регистронезависим для кириллицы — поиск на стороне Node
+  if (search) {
+    const needle = String(search).toLocaleLowerCase('ru-RU');
+    const norm = (v) => String(v == null ? '' : v).toLocaleLowerCase('ru-RU');
+    items = items.filter((it) =>
+      norm(it.equipment_name).includes(needle) ||
+      norm(it.barcode).includes(needle) ||
+      norm(it.comment).includes(needle)
+    );
+  }
+
   res.json(items);
 });
 

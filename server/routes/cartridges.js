@@ -20,13 +20,8 @@ router.get('/', authenticate, (req, res) => {
   const conditions = [];
   const params = [];
 
-  if (search) {
-    conditions.push('(c.name LIKE ? OR c.barcode LIKE ? OR c.location LIKE ? OR c.notes LIKE ?)');
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
-  }
   if (type_id) { conditions.push('c.type_id = ?'); params.push(type_id); }
   if (status_id) { conditions.push('c.status_id = ?'); params.push(status_id); }
-  if (location) { conditions.push('c.location LIKE ?'); params.push(`%${location}%`); }
   if (user_id) { conditions.push('c.assigned_user_id = ?'); params.push(user_id); }
 
   // Regular users see only their own cartridges
@@ -41,7 +36,26 @@ router.get('/', authenticate, (req, res) => {
   sql += ' ORDER BY c.name';
 
   const rows = db.prepare(sql).all(...params);
-  res.json(rows);
+
+  // SQLite LIKE не регистронезависим для кириллицы — поиск и фильтр расположения
+  // выполняются на стороне Node с toLocaleLowerCase('ru-RU')
+  let result = rows;
+  const norm = (v) => String(v == null ? '' : v).toLocaleLowerCase('ru-RU');
+  if (search) {
+    const needle = norm(search);
+    result = result.filter((it) =>
+      norm(it.name).includes(needle) ||
+      norm(it.barcode).includes(needle) ||
+      norm(it.location).includes(needle) ||
+      norm(it.notes).includes(needle)
+    );
+  }
+  if (location) {
+    const needle = norm(location);
+    result = result.filter((it) => norm(it.location).includes(needle));
+  }
+
+  res.json(result);
 });
 
 // Get cartridge by ID

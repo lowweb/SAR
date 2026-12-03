@@ -25,10 +25,6 @@ router.get('/', authenticate, (req, res) => {
   const params = [];
 
   if (cartridge_id) { conditions.push('cm.cartridge_id = ?'); params.push(cartridge_id); }
-  if (search) {
-    conditions.push('(c.name LIKE ? OR c.barcode LIKE ? OR cm.comment LIKE ?)');
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`);
-  }
   if (user_id) { conditions.push('(cm.from_user_id = ? OR cm.to_user_id = ?)'); params.push(user_id, user_id); }
   if (status_id) { conditions.push('(cm.from_status_id = ? OR cm.to_status_id = ?)'); params.push(status_id, status_id); }
   if (date_from) { conditions.push('cm.moved_at >= ?'); params.push(date_from); }
@@ -44,7 +40,20 @@ router.get('/', authenticate, (req, res) => {
   }
   sql += ' ORDER BY cm.moved_at DESC';
 
-  res.json(db.prepare(sql).all(...params));
+  let rows = db.prepare(sql).all(...params);
+
+  // SQLite LIKE не регистронезависим для кириллицы — поиск на стороне Node
+  if (search) {
+    const needle = String(search).toLocaleLowerCase('ru-RU');
+    const norm = (v) => String(v == null ? '' : v).toLocaleLowerCase('ru-RU');
+    rows = rows.filter((it) =>
+      norm(it.name).includes(needle) ||
+      norm(it.barcode).includes(needle) ||
+      norm(it.comment).includes(needle)
+    );
+  }
+
+  res.json(rows);
 });
 
 // Move cartridge

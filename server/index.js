@@ -33,6 +33,7 @@ app.use('/api/cartridges', require('./routes/cartridges'));
 app.use('/api/cartridge-movements', require('./routes/cartridgeMovements'));
 app.use('/api/references', require('./routes/references'));
 app.use('/api/settings', require('./routes/settings'));
+app.use('/api/inventories', require('./routes/inventories'));
 
 app.use(express.static(path.join(__dirname, '..', 'client', 'dist')));
 app.get('/{*splat}', (req, res) => {

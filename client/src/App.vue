@@ -67,6 +67,9 @@ router.afterEach(() => {
         <router-link to="/history" class="nav-link" @click="onNavClick">
           <i class="bi bi-clock-history"></i> История перемещений
         </router-link>
+        <router-link to="/inventory" class="nav-link" @click="onNavClick">
+          <i class="bi bi-clipboard-check"></i> Инвентаризация
+        </router-link>
       </div>
       <div v-if="auth.isAdmin" class="mt-2">
         <div class="nav-section">Администрирование</div>
