@@ -104,6 +104,29 @@ function initialize() {
       value TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS inventories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mol_user_id INTEGER NOT NULL,
+      title TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'completed')),
+      started_at TEXT DEFAULT (datetime('now')),
+      completed_at TEXT,
+      created_by INTEGER NOT NULL,
+      FOREIGN KEY (mol_user_id) REFERENCES users(id),
+      FOREIGN KEY (created_by) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inventory_id INTEGER NOT NULL,
+      equipment_id INTEGER NOT NULL,
+      mark TEXT CHECK(mark IN ('present', 'shortage', 'writeoff')),
+      marked_at TEXT,
+      UNIQUE(inventory_id, equipment_id),
+      FOREIGN KEY (inventory_id) REFERENCES inventories(id) ON DELETE CASCADE,
+      FOREIGN KEY (equipment_id) REFERENCES equipment(id)
+    );
+
     CREATE TABLE IF NOT EXISTS cartridge_movements (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       cartridge_id INTEGER NOT NULL,

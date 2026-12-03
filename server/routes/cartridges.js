@@ -42,7 +42,26 @@ router.get('/', authenticate, (req, res) => {
   sql += ' ORDER BY c.name';
 
   const rows = db.prepare(sql).all(...params);
-  res.json(rows);
+
+  // SQLite LIKE не регистронезависим для кириллицы — поиск и фильтр расположения
+  // выполняются на стороне Node с toLocaleLowerCase('ru-RU')
+  let result = rows;
+  const norm = (v) => String(v == null ? '' : v).toLocaleLowerCase('ru-RU');
+  if (search) {
+    const needle = norm(search);
+    result = result.filter((it) =>
+      norm(it.name).includes(needle) ||
+      norm(it.barcode).includes(needle) ||
+      norm(it.location).includes(needle) ||
+      norm(it.notes).includes(needle)
+    );
+  }
+  if (location) {
+    const needle = norm(location);
+    result = result.filter((it) => norm(it.location).includes(needle));
+  }
+
+  res.json(result);
 });
 
 // Get cartridge by ID

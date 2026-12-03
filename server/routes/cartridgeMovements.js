@@ -45,7 +45,20 @@ router.get('/', authenticate, (req, res) => {
   }
   sql += ' ORDER BY cm.moved_at DESC';
 
-  res.json(db.prepare(sql).all(...params));
+  let rows = db.prepare(sql).all(...params);
+
+  // SQLite LIKE не регистронезависим для кириллицы — поиск на стороне Node
+  if (search) {
+    const needle = String(search).toLocaleLowerCase('ru-RU');
+    const norm = (v) => String(v == null ? '' : v).toLocaleLowerCase('ru-RU');
+    rows = rows.filter((it) =>
+      norm(it.name).includes(needle) ||
+      norm(it.barcode).includes(needle) ||
+      norm(it.comment).includes(needle)
+    );
+  }
+
+  res.json(rows);
 });
 
 // Move cartridge

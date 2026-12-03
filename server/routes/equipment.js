@@ -37,7 +37,26 @@ router.get('/', authenticate, (req, res) => {
   sql += ' ORDER BY e.id DESC';
 
   const items = db.prepare(sql).all(...params);
-  res.json(items);
+
+  // SQLite LIKE не регистронезависим для кириллицы — поиск и фильтр расположения
+  // выполняются на стороне Node с toLocaleLowerCase('ru-RU')
+  let result = items;
+  if (search) {
+    const needle = String(search).toLocaleLowerCase('ru-RU');
+    const norm = (v) => String(v == null ? '' : v).toLocaleLowerCase('ru-RU');
+    result = result.filter((it) =>
+      norm(it.name).includes(needle) ||
+      norm(it.barcode).includes(needle) ||
+      norm(it.serial_number).includes(needle) ||
+      norm(it.inventory_number).includes(needle)
+    );
+  }
+  if (location) {
+    const needle = String(location).toLocaleLowerCase('ru-RU');
+    result = result.filter((it) => String(it.location || '').toLocaleLowerCase('ru-RU').includes(needle));
+  }
+
+  res.json(result);
 });
 
 router.get('/:id', authenticate, (req, res) => {

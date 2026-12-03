@@ -42,7 +42,19 @@ router.get('/', authenticate, (req, res) => {
   if (type_id) { sql += ' AND e.type_id = ?'; params.push(type_id); }
 
   sql += ' ORDER BY mh.moved_at DESC';
-  const items = db.prepare(sql).all(...params);
+  let items = db.prepare(sql).all(...params);
+
+  // SQLite LIKE не регистронезависим для кириллицы — поиск на стороне Node
+  if (search) {
+    const needle = String(search).toLocaleLowerCase('ru-RU');
+    const norm = (v) => String(v == null ? '' : v).toLocaleLowerCase('ru-RU');
+    items = items.filter((it) =>
+      norm(it.equipment_name).includes(needle) ||
+      norm(it.barcode).includes(needle) ||
+      norm(it.comment).includes(needle)
+    );
+  }
+
   res.json(items);
 });
 
