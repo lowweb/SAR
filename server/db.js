@@ -335,9 +335,11 @@ function migrateStatusScopes() {
 }
 
 function seed() {
-  const insertDept = db.prepare('INSERT INTO departments (name) VALUES (?)');
-  const insertType = db.prepare('INSERT INTO equipment_types (name) VALUES (?)');
-  const insertStatus = db.prepare('INSERT INTO statuses (name, color, scope) VALUES (?, ?, ?)');
+  const insertDept = db.prepare('INSERT INTO departments (name) VALUES (?) ON CONFLICT DO NOTHING');
+  const insertType = db.prepare('INSERT INTO equipment_types (name) VALUES (?) ON CONFLICT DO NOTHING');
+  // ON CONFLICT DO NOTHING: statuses may already exist after migrateStatusScopes()
+  // ran on a previously-seeded DB (users table was wiped but statuses survived).
+  const insertStatus = db.prepare('INSERT INTO statuses (name, color, scope) VALUES (?, ?, ?) ON CONFLICT(name, scope) DO NOTHING');
   const insertUser = db.prepare('INSERT INTO users (login, password_hash, full_name, role, department_id, email) VALUES (?, ?, ?, ?, ?, ?)');
   const insertEquipment = db.prepare('INSERT INTO equipment (name, serial_number, inventory_number, barcode, type_id, status_id, assigned_user_id, location, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const insertMovement = db.prepare('INSERT INTO movement_history (equipment_id, from_user_id, to_user_id, from_status_id, to_status_id, from_location, to_location, comment, moved_at, moved_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
