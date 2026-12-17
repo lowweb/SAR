@@ -1,8 +1,13 @@
 const express = require('express');
 const { db } = require('../db');
-const { authenticate, requireStaff, isStaff } = require('../middleware/auth');
+const { authenticate, requireAdmin } = require('../middleware/auth');
+const { notifyEquipmentCreated, notifyEquipmentDeleted } = require('../notify');
 
 const router = express.Router();
+
+function isUniqueViolation(err) {
+  return typeof err?.code === 'string' && err.code.startsWith('SQLITE_CONSTRAINT');
+}
 
 router.get('/', authenticate, (req, res) => {
   const { search, type_id, status_id, user_id, location } = req.query;
@@ -17,7 +22,7 @@ router.get('/', authenticate, (req, res) => {
   `;
   const params = [];
 
-  if (!isStaff(req.user)) {
+  if (req.user.role !== 'admin') {
     sql += ' AND e.assigned_user_id = ?';
     params.push(req.user.id);
   } else if (user_id) {
@@ -25,14 +30,8 @@ router.get('/', authenticate, (req, res) => {
     params.push(user_id);
   }
 
-  if (search) {
-    sql += ' AND (lower_ci(e.name) LIKE ? OR lower_ci(e.barcode) LIKE ? OR lower_ci(e.serial_number) LIKE ? OR lower_ci(e.inventory_number) LIKE ?)';
-    const s = `%${search.toLowerCase()}%`;
-    params.push(s, s, s, s);
-  }
   if (type_id) { sql += ' AND e.type_id = ?'; params.push(type_id); }
   if (status_id) { sql += ' AND e.status_id = ?'; params.push(status_id); }
-  if (location) { sql += ' AND lower_ci(e.location) LIKE ?'; params.push(`%${location.toLowerCase()}%`); }
 
   sql += ' ORDER BY e.id DESC';
 
@@ -56,6 +55,11 @@ router.get('/', authenticate, (req, res) => {
     result = result.filter((it) => String(it.location || '').toLocaleLowerCase('ru-RU').includes(needle));
   }
 
+  if (req.query.limit) {
+    const n = parseInt(req.query.limit, 10);
+    if (n > 0) result = result.slice(0, n);
+  }
+
   res.json(result);
 });
 
@@ -71,29 +75,42 @@ router.get('/:id', authenticate, (req, res) => {
   `).get(req.params.id);
 
   if (!item) return res.status(404).json({ error: 'Оборудование не найдено' });
-  if (!isStaff(req.user) && item.assigned_user_id !== req.user.id) {
+  if (req.user.role !== 'admin' && item.assigned_user_id !== req.user.id) {
     return res.status(403).json({ error: 'Доступ запрещён' });
   }
 
   res.json(item);
 });
 
-router.post('/', authenticate, requireStaff, (req, res) => {
+router.post('/', authenticate, (req, res) => {
   const { name, serial_number, inventory_number, barcode, type_id, status_id, assigned_user_id, location, notes } = req.body;
 
-  if (!name || !barcode || !type_id || !status_id) {
-    return res.status(400).json({ error: 'Заполните обязательные поля: название, штрих-код, тип, статус' });
+  const finalInventoryNumber = inventory_number == null ? '' : String(inventory_number).trim();
+
+  if (!name || !type_id || !status_id || !finalInventoryNumber) {
+    return res.status(400).json({ error: 'Заполните обязательные поля: название, инвентарный номер, тип, статус' });
   }
 
-  const existing = db.prepare('SELECT id FROM equipment WHERE barcode = ?').get(barcode);
-  if (existing) return res.status(400).json({ error: 'Оборудование с таким штрих-кодом уже существует' });
+  const duplicate = db.prepare('SELECT id FROM equipment WHERE inventory_number = ?').get(finalInventoryNumber);
+  if (duplicate) {
+    return res.status(409).json({ error: `Инвентарный номер ${finalInventoryNumber} уже используется` });
+  }
 
-  const finalUserId = isStaff(req.user) ? (assigned_user_id || null) : req.user.id;
+  const finalBarcode = barcode ? String(barcode).trim() : null;
+  const finalUserId = req.user.role === 'admin' ? (assigned_user_id || null) : req.user.id;
 
-  const result = db.prepare(`
-    INSERT INTO equipment (name, serial_number, inventory_number, barcode, type_id, status_id, assigned_user_id, location, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(name, serial_number || null, inventory_number || null, barcode, type_id, status_id, finalUserId, location || null, notes || null);
+  let result;
+  try {
+    result = db.prepare(`
+      INSERT INTO equipment (name, serial_number, inventory_number, barcode, type_id, status_id, assigned_user_id, location, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(name, serial_number || null, finalInventoryNumber, finalBarcode, type_id, status_id, finalUserId, location || null, notes || null);
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return res.status(409).json({ error: `Инвентарный номер ${finalInventoryNumber} уже используется` });
+    }
+    throw err;
+  }
 
   // Log movement
   db.prepare(`
@@ -102,44 +119,84 @@ router.post('/', authenticate, requireStaff, (req, res) => {
   `).run(result.lastInsertRowid, finalUserId, status_id, location || null, req.user.id);
 
   const item = db.prepare('SELECT * FROM equipment WHERE id = ?').get(result.lastInsertRowid);
+
+  notifyEquipmentCreated({
+    itemName: item.name,
+    barcode: item.barcode,
+    inventoryNumber: item.inventory_number,
+    statusId: item.status_id,
+    typeId: item.type_id,
+    location: item.location,
+    assignedUserId: item.assigned_user_id,
+    creatorId: req.user.id
+  });
+
   res.status(201).json(item);
 });
 
-router.put('/:id', authenticate, requireStaff, (req, res) => {
+router.put('/:id', authenticate, requireAdmin, (req, res) => {
   const { name, serial_number, inventory_number, barcode, type_id, status_id, assigned_user_id, location, notes } = req.body;
   const existing = db.prepare('SELECT * FROM equipment WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Оборудование не найдено' });
 
-  if (barcode && barcode !== existing.barcode) {
-    const dup = db.prepare('SELECT id FROM equipment WHERE barcode = ? AND id != ?').get(barcode, req.params.id);
-    if (dup) return res.status(400).json({ error: 'Штрих-код уже используется' });
+  let finalInventoryNumber = existing.inventory_number;
+  if (inventory_number !== undefined) {
+    finalInventoryNumber = String(inventory_number ?? '').trim() || null;
+    if (!finalInventoryNumber && existing.inventory_number) {
+      return res.status(400).json({ error: 'Инвентарный номер не может быть пустым' });
+    }
   }
 
-  db.prepare(`
-    UPDATE equipment SET name=?, serial_number=?, inventory_number=?, barcode=?, type_id=?, status_id=?, assigned_user_id=?, location=?, notes=?, updated_at=datetime('now')
-    WHERE id=?
-  `).run(
-    name || existing.name,
-    serial_number !== undefined ? serial_number : existing.serial_number,
-    inventory_number !== undefined ? inventory_number : existing.inventory_number,
-    barcode || existing.barcode,
-    type_id || existing.type_id,
-    status_id || existing.status_id,
-    assigned_user_id !== undefined ? assigned_user_id : existing.assigned_user_id,
-    location !== undefined ? location : existing.location,
-    notes !== undefined ? notes : existing.notes,
-    req.params.id
-  );
+  if (finalInventoryNumber) {
+    const duplicate = db.prepare('SELECT id FROM equipment WHERE inventory_number = ? AND id <> ?')
+      .get(finalInventoryNumber, existing.id);
+    if (duplicate) {
+      return res.status(409).json({ error: `Инвентарный номер ${finalInventoryNumber} уже используется` });
+    }
+  }
+
+  try {
+    db.prepare(`
+      UPDATE equipment SET name=?, serial_number=?, inventory_number=?, barcode=?, type_id=?, status_id=?, assigned_user_id=?, location=?, notes=?, updated_at=datetime('now')
+      WHERE id=?
+    `).run(
+      name || existing.name,
+      serial_number !== undefined ? serial_number : existing.serial_number,
+      finalInventoryNumber,
+      barcode !== undefined ? (barcode ? String(barcode).trim() : null) : existing.barcode,
+      type_id || existing.type_id,
+      status_id || existing.status_id,
+      assigned_user_id !== undefined ? assigned_user_id : existing.assigned_user_id,
+      location !== undefined ? location : existing.location,
+      notes !== undefined ? notes : existing.notes,
+      req.params.id
+    );
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return res.status(409).json({ error: `Инвентарный номер ${finalInventoryNumber} уже используется` });
+    }
+    throw err;
+  }
 
   res.json({ success: true });
 });
 
-router.delete('/:id', authenticate, requireStaff, (req, res) => {
+router.delete('/:id', authenticate, requireAdmin, (req, res) => {
   const existing = db.prepare('SELECT * FROM equipment WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Оборудование не найдено' });
 
   db.prepare('DELETE FROM movement_history WHERE equipment_id = ?').run(req.params.id);
   db.prepare('DELETE FROM equipment WHERE id = ?').run(req.params.id);
+
+  notifyEquipmentDeleted({
+    itemName: existing.name,
+    barcode: existing.barcode,
+    inventoryNumber: existing.inventory_number,
+    statusId: existing.status_id,
+    assignedUserId: existing.assigned_user_id,
+    deletedById: req.user.id
+  });
+
   res.json({ success: true });
 });
 

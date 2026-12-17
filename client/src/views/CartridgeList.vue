@@ -1,38 +1,24 @@
 <script setup>
-import { ref, computed, onMounted, nextTick, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
 import api from '../api';
 import { useReferencesStore } from '../stores/references';
 import { useAuthStore } from '../stores/auth';
+import { createSearchDebounce } from '../utils/searchDebounce';
 import BarcodeDisplay from '../components/BarcodeDisplay.vue';
 import BarcodeScanner from '../components/BarcodeScanner.vue';
-import { useScrollRestore } from '../composables/useScrollRestore';
+import SearchableSelect from '../components/SearchableSelect.vue';
 
 const refs = useReferencesStore();
 const auth = useAuthStore();
-const route = useRoute();
-const router = useRouter();
 
 const cartridges = ref([]);
 const allCartridges = ref([]); // full list for batch barcode lookup
 const loading = ref(true);
-useScrollRestore(loading);
+const search = ref('');
 const batchScanValue = ref('');
-
-// Filter state lives in the URL query so it survives visiting a detail page and going back.
-const search = ref(route.query.search || '');
-const filterStatus = ref(route.query.status || '');
-const filterUser = ref(route.query.user || '');
-const showFilters = ref(!!(filterStatus.value || filterUser.value));
-let searchTimer = null;
-
-watch([search, filterStatus, filterUser], () => {
-  const query = {};
-  if (search.value) query.search = search.value;
-  if (filterStatus.value) query.status = filterStatus.value;
-  if (filterUser.value) query.user = filterUser.value;
-  router.replace({ query }).catch(() => {});
-});
+const filterStatus = ref('');
+const filterUser = ref('');
+const showFilters = ref(false);
 const showAddModal = ref(false);
 const showScanner = ref(false);
 const showAddScanner = ref(false);
@@ -81,12 +67,16 @@ function clearSelection() {
 }
 
 function canSelectForBatch(c) {
-  if (auth.isStaff) return true;
+  if (auth.isAdmin) return true;
   return c.assigned_user_id === auth.user?.id && c.status_id !== refillStatusId.value;
 }
 
-async function load() {
-  loading.value = true;
+let requestSeq = 0;
+
+async function load(opts) {
+  const silent = opts?.silent === true;
+  const seq = ++requestSeq;
+  if (!silent) loading.value = true;
   try {
     await refs.loadAll();
     const params = {
@@ -95,13 +85,14 @@ async function load() {
       user_id: filterUser.value || undefined
     };
     const { data } = await api.get('/cartridges', { params });
+    if (seq !== requestSeq) return;
     cartridges.value = data;
     // Keep full list for batch lookup
     if (!search.value && !filterStatus.value && !filterUser.value) {
       allCartridges.value = data;
     }
   } finally {
-    loading.value = false;
+    if (seq === requestSeq) loading.value = false;
   }
 }
 
@@ -117,13 +108,11 @@ async function loadAllForBatch() {
 }
 
 function handleBarcodeKeydown(e) {
-  if (e.key === 'Enter') { e.preventDefault(); clearTimeout(searchTimer); load(); }
+  if (e.key === 'Enter') { e.preventDefault(); runSearch.cancel(); load({ silent: true }); }
 }
 
-function debouncedSearch() {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(load, 300);
-}
+// Ввод в поиск склеивается: запрос уходит после паузы, но не реже maxWait
+const runSearch = createSearchDebounce(() => load({ silent: true }), { wait: 400, maxWait: 1500 });
 
 function onScan(code) {
   showScanner.value = false;
@@ -131,7 +120,7 @@ function onScan(code) {
   showBatchScanner.value = false;
   if (showAddModal.value) { newCartridge.value.barcode = code; }
   else if (batchMode.value) { addByBarcode(code); }
-  else { search.value = code; clearTimeout(searchTimer); load(); }
+  else { search.value = code; runSearch.cancel(); load({ silent: true }); }
 }
 
 function addByBarcode(code) {
@@ -195,7 +184,7 @@ async function addCartridge() {
 function startBatch() {
   batchMode.value = true;
   selectedIds.value = [];
-  batchStatusId.value = auth.isStaff ? '' : refillStatusId.value;
+  batchStatusId.value = auth.isAdmin ? '' : refillStatusId.value;
   batchError.value = '';
   batchSuccess.value = '';
   lastScanResult.value = '';
@@ -232,7 +221,7 @@ async function applyBatch() {
     });
     batchSuccess.value = `Статус изменён для ${data.count} картриджей`;
     selectedIds.value = [];
-    batchStatusId.value = auth.isStaff ? '' : refillStatusId.value;
+    batchStatusId.value = auth.isAdmin ? '' : refillStatusId.value;
     lastScanResult.value = '';
     await load();
   } catch (e) {
@@ -241,11 +230,14 @@ async function applyBatch() {
 }
 
 function resetFilters() {
+  runSearch.cancel();
   search.value = ''; filterStatus.value = ''; filterUser.value = '';
   load();
 }
 
-onMounted(() => { load(); setTimeout(() => barcodeInput.value?.focus({ preventScroll: true }), 300); });
+onMounted(() => { load(); setTimeout(() => barcodeInput.value?.focus(), 300); });
+
+onUnmounted(() => runSearch.cancel());
 </script>
 
 <template>
@@ -256,7 +248,7 @@ onMounted(() => { load(); setTimeout(() => barcodeInput.value?.focus({ preventSc
         <button v-if="!batchMode" class="btn btn-outline-secondary btn-sm" @click="showFilters = !showFilters">
           <i class="bi bi-funnel"></i> Фильтры
         </button>
-        <button v-if="!batchMode && auth.isStaff" class="btn btn-primary btn-sm" @click="openAddModal">
+        <button v-if="!batchMode && auth.isAdmin" class="btn btn-primary btn-sm" @click="openAddModal">
           <i class="bi bi-plus-lg"></i> Добавить
         </button>
         <button v-if="!batchMode" class="btn btn-warning btn-sm" @click="startBatch">
@@ -277,17 +269,11 @@ onMounted(() => { load(); setTimeout(() => barcodeInput.value?.focus({ preventSc
         <div class="row g-2 mb-2">
           <div class="col-sm-6">
             <label class="form-label small">Владелец</label>
-            <select v-model="filterUser" class="form-select form-select-sm">
-              <option value="">Все</option>
-              <option v-for="u in refs.users" :key="u.id" :value="u.id">{{ u.full_name }}</option>
-            </select>
+            <SearchableSelect v-model="filterUser" :options="refs.users.map(u => ({ value: u.id, label: u.full_name }))" />
           </div>
           <div class="col-sm-6">
             <label class="form-label small">Статус</label>
-            <select v-model="filterStatus" class="form-select form-select-sm">
-              <option value="">Все</option>
-              <option v-for="s in refs.cartridgeStatuses" :key="s.id" :value="s.id">{{ s.name }}</option>
-            </select>
+            <SearchableSelect v-model="filterStatus" :options="refs.cartridgeStatuses.map(s => ({ value: s.id, label: s.name }))" />
           </div>
         </div>
 
@@ -342,9 +328,9 @@ onMounted(() => { load(); setTimeout(() => barcodeInput.value?.focus({ preventSc
           <div class="col-12">
             <label class="form-label small">Новый статус</label>
             <select v-model="batchStatusId" class="form-select form-select-sm">
-              <option v-if="auth.isStaff" value="">Выберите статус</option>
-              <option v-if="!auth.isStaff" :value="refillStatusId">Отдали на заправку</option>
-              <template v-if="auth.isStaff">
+              <option v-if="auth.isAdmin" value="">Выберите статус</option>
+              <option v-if="!auth.isAdmin" :value="refillStatusId">Отдали на заправку</option>
+              <template v-if="auth.isAdmin">
                 <option v-for="s in refs.cartridgeStatuses" :key="s.id" :value="s.id">{{ s.name }}</option>
               </template>
             </select>
@@ -364,7 +350,7 @@ onMounted(() => { load(); setTimeout(() => barcodeInput.value?.focus({ preventSc
           <div class="col">
             <label class="form-label small fw-medium mb-1">Сканируйте штрих-код</label>
             <div class="input-group">
-              <input ref="barcodeInput" v-model="search" @keydown="handleBarcodeKeydown" @input="debouncedSearch" type="text"
+              <input ref="barcodeInput" v-model="search" @keydown="handleBarcodeKeydown" @input="runSearch" type="text"
                      class="form-control form-control-lg" placeholder="Наведите сканер или нажмите 📷">
               <button class="btn btn-outline-primary btn-lg" @click="showScanner = true"><i class="bi bi-camera"></i></button>
             </div>
@@ -383,17 +369,11 @@ onMounted(() => { load(); setTimeout(() => barcodeInput.value?.focus({ preventSc
         <div class="row g-2">
           <div class="col-md-3">
             <label class="form-label small">Статус</label>
-            <select v-model="filterStatus" @change="load" class="form-select form-select-sm">
-              <option value="">Все</option>
-              <option v-for="s in refs.cartridgeStatuses" :key="s.id" :value="s.id">{{ s.name }}</option>
-            </select>
+            <SearchableSelect v-model="filterStatus" :options="refs.cartridgeStatuses.map(s => ({ value: s.id, label: s.name }))" @change="load" />
           </div>
           <div class="col-md-3">
             <label class="form-label small">Владелец</label>
-            <select v-model="filterUser" @change="load" class="form-select form-select-sm">
-              <option value="">Все</option>
-              <option v-for="u in refs.users" :key="u.id" :value="u.id">{{ u.full_name }}</option>
-            </select>
+            <SearchableSelect v-model="filterUser" :options="refs.users.map(u => ({ value: u.id, label: u.full_name }))" @change="load" />
           </div>
         </div>
       </div>

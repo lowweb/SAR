@@ -87,7 +87,7 @@ onMounted(load);
   <div>
     <div class="top-bar">
       <h1><i class="bi bi-clipboard-check"></i> Инвентаризационная ведомость</h1>
-      <button v-if="auth.isAdmin" class="btn btn-primary btn-sm" @click="openCreate">
+      <button v-if="auth.isAdmin" class="btn btn-primary btn-sm create-btn" @click="openCreate">
         <i class="bi bi-plus-lg"></i> Новая инвентаризация
       </button>
     </div>
@@ -117,30 +117,30 @@ onMounted(load);
             <tr v-else-if="!inventories.length">
               <td colspan="9" class="text-center py-5 text-muted">Инвентаризаций ещё не проводилось</td>
             </tr>
-            <tr v-for="inv in inventories" :key="inv.id" style="cursor:pointer"
+            <tr v-for="inv in inventories" :key="inv.id" class="inv-row" style="cursor:pointer"
                 @click="$router.push(`/inventory/${inv.id}`)">
-              <td>{{ inv.id }}</td>
-              <td class="fw-medium">{{ inv.mol_name }}</td>
-              <td><small class="text-muted">{{ inv.department_name || '—' }}</small></td>
-              <td>{{ fmtDate(inv.started_at) }}</td>
-              <td>{{ fmtDate(inv.completed_at) }}</td>
-              <td>
+              <td class="cell-id" data-label="№">{{ inv.id }}</td>
+              <td class="fw-medium cell-mol" data-label="МОЛ">{{ inv.mol_name }}</td>
+              <td class="cell-department" data-label="Подразделение"><small class="text-muted">{{ inv.department_name || '—' }}</small></td>
+              <td class="cell-date" data-label="Дата начала">{{ fmtDate(inv.started_at) }}</td>
+              <td class="cell-date" data-label="Завершена">{{ fmtDate(inv.completed_at) }}</td>
+              <td class="cell-progress" data-label="Проверено">
                 <span class="fw-medium">{{ inv.checked_items }}</span> / {{ inv.total_items }}
                 <div class="progress" style="height:4px; width:80px;" v-if="inv.total_items">
                   <div class="progress-bar bg-success" :style="{ width: (inv.total_items ? Math.round(inv.checked_items * 100 / inv.total_items) : 0) + '%' }"></div>
                 </div>
               </td>
-              <td class="small">
+              <td class="small cell-result" data-label="Результат">
                 <span v-if="inv.present_count" class="badge bg-success-subtle text-success me-1">В наличии: {{ inv.present_count }}</span>
                 <span v-if="inv.shortage_count" class="badge bg-warning-subtle text-warning-emphasis me-1">Недостача: {{ inv.shortage_count }}</span>
                 <span v-if="inv.writeoff_count" class="badge bg-danger-subtle text-danger">На списание: {{ inv.writeoff_count }}</span>
                 <span v-if="!inv.checked_items" class="text-muted">—</span>
               </td>
-              <td>
+              <td class="cell-status" data-label="Статус">
                 <span v-if="inv.status === 'completed'" class="status-badge" style="background:#198754">Завершена</span>
                 <span v-else class="status-badge" style="background:#0d6efd">В процессе</span>
               </td>
-              <td v-if="auth.isAdmin" @click.stop>
+              <td v-if="auth.isAdmin" class="cell-actions" data-label="Действия" @click.stop>
                 <button class="btn btn-outline-danger btn-sm" @click="removeInventory(inv)" title="Удалить">
                   <i class="bi bi-trash"></i>
                 </button>
@@ -187,3 +187,69 @@ onMounted(load);
     </div>
   </div>
 </template>
+
+<style scoped>
+.create-btn { white-space: nowrap; }
+
+/* --- Мобильный вид: таблица превращается в карточки --- */
+@media (max-width: 768px) {
+  .create-btn { width: 100%; }
+
+  .table-responsive { overflow: visible; }
+  .table-responsive thead { display: none; }
+
+  .table-responsive table,
+  .table-responsive tbody,
+  .table-responsive tr,
+  .table-responsive td { display: block; width: 100%; }
+
+  .table-responsive tr.inv-row {
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    border-radius: .5rem;
+    margin-bottom: .6rem;
+    padding: .35rem .65rem;
+    background: #fff;
+  }
+  .table-responsive tr.inv-row td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    border: none !important;
+    padding: .28rem 0 !important;
+    text-align: right;
+    word-break: break-word;
+  }
+  .table-responsive tr.inv-row td::before {
+    content: attr(data-label);
+    font-weight: 600;
+    color: var(--bs-secondary-color, #6c757d);
+    flex: 0 0 auto;
+    text-align: left;
+  }
+
+  .table-responsive tr.inv-row td.cell-id {
+    padding-bottom: 0 !important;
+    font-size: .8rem;
+    color: var(--bs-secondary-color, #6c757d);
+  }
+  .table-responsive tr.inv-row td.cell-mol {
+    padding-top: 0 !important;
+    font-size: 1.05rem;
+  }
+
+  .table-responsive tr.inv-row td.cell-progress { flex-wrap: wrap; justify-content: flex-end; }
+  .table-responsive tr.inv-row td.cell-progress::before { margin-right: auto; }
+
+  .table-responsive tr.inv-row td.cell-result {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: .3rem;
+  }
+  .table-responsive tr.inv-row td.cell-result::before { margin-right: auto; }
+
+  .table-responsive tr.inv-row td.cell-actions { justify-content: flex-end; }
+  .table-responsive tr.inv-row td.cell-actions::before { content: ''; }
+  .table-responsive tr.inv-row td.cell-actions .btn { padding: .25rem .6rem; }
+}
+</style>

@@ -4,7 +4,7 @@ const { authenticate, requireAdmin } = require('../middleware/auth');
 
 const router = express.Router();
 
-const MARKS = ['present', 'shortage', 'writeoff'];
+const MARKS = ['present', 'shortage', 'writeoff', 'clarify'];
 
 // --- Journal list ---
 router.get('/', authenticate, (req, res) => {
@@ -14,7 +14,8 @@ router.get('/', authenticate, (req, res) => {
       (SELECT COUNT(*) FROM inventory_items ii WHERE ii.inventory_id = i.id AND ii.mark IS NOT NULL) as checked_items,
       (SELECT COUNT(*) FROM inventory_items ii WHERE ii.inventory_id = i.id AND ii.mark = 'present') as present_count,
       (SELECT COUNT(*) FROM inventory_items ii WHERE ii.inventory_id = i.id AND ii.mark = 'shortage') as shortage_count,
-      (SELECT COUNT(*) FROM inventory_items ii WHERE ii.inventory_id = i.id AND ii.mark = 'writeoff') as writeoff_count
+      (SELECT COUNT(*) FROM inventory_items ii WHERE ii.inventory_id = i.id AND ii.mark = 'writeoff') as writeoff_count,
+      (SELECT COUNT(*) FROM inventory_items ii WHERE ii.inventory_id = i.id AND ii.mark = 'clarify') as clarify_count
     FROM inventories i
     LEFT JOIN users u ON i.mol_user_id = u.id
     LEFT JOIN departments d ON u.department_id = d.id
@@ -38,7 +39,7 @@ router.get('/:id', authenticate, (req, res) => {
   if (!inv) return res.status(404).json({ error: 'Инвентаризация не найдена' });
 
   const items = db.prepare(`
-    SELECT ii.id, ii.equipment_id, ii.mark, ii.marked_at,
+    SELECT ii.id, ii.equipment_id, ii.mark, ii.comment, ii.marked_at,
            e.name, e.barcode, e.serial_number, e.inventory_number, e.location, e.notes,
            et.name as type_name, s.name as status_name, s.color as status_color,
            u.full_name as assigned_user_name
@@ -84,20 +85,33 @@ router.put('/:id', authenticate, requireAdmin, (req, res) => {
   if (!inv) return res.status(404).json({ error: 'Инвентаризация не найдена' });
   if (inv.status === 'completed') return res.status(400).json({ error: 'Инвентаризация уже завершена' });
 
-  const { marks, title } = req.body;
+  const { marks, title, comment } = req.body;
 
   if (title !== undefined) {
     db.prepare('UPDATE inventories SET title = ? WHERE id = ?').run(title || null, req.params.id);
   }
 
+  if (comment !== undefined) {
+    db.prepare('UPDATE inventories SET comment = ? WHERE id = ?').run(
+      typeof comment === 'string' ? comment.trim().slice(0, 1000) || null : null,
+      req.params.id
+    );
+  }
+
   if (marks && Array.isArray(marks)) {
-    const upd = db.prepare("UPDATE inventory_items SET mark = ?, marked_at = datetime('now') WHERE inventory_id = ? AND equipment_id = ?");
-    const clr = db.prepare('UPDATE inventory_items SET mark = NULL, marked_at = NULL WHERE inventory_id = ? AND equipment_id = ?');
+    const upd = db.prepare("UPDATE inventory_items SET mark = ?, comment = COALESCE(?, comment), marked_at = datetime('now') WHERE inventory_id = ? AND equipment_id = ?");
+    const clr = db.prepare("UPDATE inventory_items SET mark = NULL, comment = NULL, marked_at = NULL WHERE inventory_id = ? AND equipment_id = ?");
+    const clrKeepComment = db.prepare("UPDATE inventory_items SET mark = NULL, marked_at = NULL, comment = ? WHERE inventory_id = ? AND equipment_id = ?");
     const apply = db.transaction(() => {
       for (const m of marks) {
         if (!m || !m.equipment_id) continue;
-        if (m.mark === null || m.mark === '' || m.mark === undefined) clr.run(req.params.id, m.equipment_id);
-        else if (MARKS.includes(m.mark)) upd.run(m.mark, req.params.id, m.equipment_id);
+        const comment = typeof m.comment === 'string' ? m.comment.trim().slice(0, 500) : null;
+        if (m.mark === null || m.mark === '' || m.mark === undefined) {
+          if (comment) clrKeepComment.run(comment, req.params.id, m.equipment_id);
+          else clr.run(req.params.id, m.equipment_id);
+        } else if (MARKS.includes(m.mark)) {
+          upd.run(m.mark, comment, req.params.id, m.equipment_id);
+        }
       }
     });
     apply();

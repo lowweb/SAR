@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import api from '../api';
 import { useReferencesStore } from '../stores/references';
 import { useAuthStore } from '../stores/auth';
@@ -8,8 +8,11 @@ import BarcodeDisplay from '../components/BarcodeDisplay.vue';
 import BarcodeScanner from '../components/BarcodeScanner.vue';
 
 const route = useRoute();
+const router = useRouter();
 const refs = useReferencesStore();
 const auth = useAuthStore();
+
+const fromImport = computed(() => route.query.from === 'import');
 
 const equip = ref(null);
 const history = ref([]);
@@ -75,11 +78,16 @@ function onEditScan(code) {
 
 async function saveEdit() {
   error.value = '';
+  const inventoryNumber = String(editData.value.inventory_number ?? '').trim();
+  if (equip.value.inventory_number && !inventoryNumber) {
+    error.value = 'Инвентарный номер не может быть пустым';
+    return;
+  }
   try {
     await api.put(`/equipment/${equip.value.id}`, {
       name: editData.value.name,
       serial_number: editData.value.serial_number,
-      inventory_number: editData.value.inventory_number,
+      inventory_number: inventoryNumber,
       barcode: editData.value.barcode,
       type_id: Number(editData.value.type_id),
       status_id: Number(editData.value.status_id),
@@ -135,13 +143,16 @@ onMounted(load);
         {{ equip.name }}
       </h1>
       <div class="d-flex gap-2">
-        <button v-if="auth.isStaff" class="btn btn-outline-primary btn-sm" @click="startEdit">
+        <button v-if="fromImport" class="btn btn-outline-primary btn-sm" @click="router.push('/equipment-import')">
+          <i class="bi bi-file-earmark-arrow-up"></i> К импорту
+        </button>
+        <button v-if="auth.isAdmin" class="btn btn-outline-primary btn-sm" @click="startEdit">
           <i class="bi bi-pencil"></i> Редактировать
         </button>
-        <button v-if="auth.isStaff" class="btn btn-warning btn-sm" @click="showMove = true">
+        <button v-if="auth.isAdmin" class="btn btn-warning btn-sm" @click="showMove = true">
           <i class="bi bi-arrow-left-right"></i> Переместить
         </button>
-        <button v-if="auth.isStaff" class="btn btn-danger btn-sm" @click="deleteEquipment">
+        <button v-if="auth.isAdmin" class="btn btn-danger btn-sm" @click="deleteEquipment">
           <i class="bi bi-trash"></i> Удалить
         </button>
       </div>
@@ -157,7 +168,7 @@ onMounted(load);
               <div class="col-md-6">
                 <dl class="row mb-0">
                   <dt class="col-sm-5 small text-muted">Штрих-код</dt>
-                  <dd class="col-sm-7 font-monospace">{{ equip.barcode }}</dd>
+                  <dd class="col-sm-7 font-monospace">{{ equip.barcode || '—' }}</dd>
 
                   <dt class="col-sm-5 small text-muted">Инвентарный номер</dt>
                   <dd class="col-sm-7 font-monospace">{{ equip.inventory_number || '—' }}</dd>
@@ -214,8 +225,8 @@ onMounted(load);
                 <input v-model="editData.serial_number" class="form-control form-control-sm">
               </div>
               <div class="col-6">
-                <label class="form-label small">Инвентарный номер</label>
-                <input v-model="editData.inventory_number" class="form-control form-control-sm">
+                <label class="form-label small">Инвентарный номер *</label>
+                <input v-model="editData.inventory_number" class="form-control form-control-sm" required>
               </div>
               <div class="col-6">
                 <label class="form-label small">Тип</label>
@@ -254,7 +265,7 @@ onMounted(load);
       </div>
       <div class="col-md-4">
         <div class="card p-4 text-center">
-          <BarcodeDisplay :value="equip.barcode" :height="60" :width="2" :font-size="16" />
+          <BarcodeDisplay :value="equip.barcode || ''" :height="60" :width="2" :font-size="16" />
         </div>
       </div>
     </div>

@@ -21,6 +21,12 @@ const routes = [
     meta: { requiresAuth: true }
   },
   {
+    path: '/equipment-import',
+    name: 'EquipmentImport',
+    component: () => import('../views/EquipmentImport.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true }
+  },
+  {
     path: '/history',
     name: 'History',
     component: () => import('../views/MovementHistory.vue'),
@@ -89,12 +95,6 @@ const routes = [
     redirect: '/admin/statuses'
   }
 ];
-
-// Scroll restoration is handled per list page (composables/useScrollRestore.js),
-// because the content loads asynchronously and the browser would restore too early.
-if ('scrollRestoration' in window.history) {
-  window.history.scrollRestoration = 'manual';
-}
 
 const router = createRouter({
   history: createWebHistory(),

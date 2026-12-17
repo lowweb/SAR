@@ -1,8 +1,10 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import api from '../api';
 import { useReferencesStore } from '../stores/references';
 import { useAuthStore } from '../stores/auth';
+import { createSearchDebounce } from '../utils/searchDebounce';
+import SearchableSelect from '../components/SearchableSelect.vue';
 
 const refs = useReferencesStore();
 const auth = useAuthStore();
@@ -54,24 +56,32 @@ const sortedRecords = computed(() => {
   });
 });
 
-async function load() {
-  loading.value = true;
+let requestSeq = 0;
+
+async function load(opts) {
+  const silent = opts?.silent === true;
+  const seq = ++requestSeq;
+  if (!silent) loading.value = true;
   try {
     await refs.loadAll();
     const params = {
       search: search.value || undefined,
-      user_id: auth.isStaff && filterUser.value ? filterUser.value : undefined,
+      user_id: auth.isAdmin && filterUser.value ? filterUser.value : undefined,
       status_id: filterStatus.value || undefined,
       type_id: filterType.value || undefined,
       date_from: filterDateFrom.value || undefined,
       date_to: filterDateTo.value || undefined
     };
     const { data } = await api.get('/movements', { params });
+    if (seq !== requestSeq) return;
     records.value = data;
   } finally {
-    loading.value = false;
+    if (seq === requestSeq) loading.value = false;
   }
 }
+
+// Ввод в поиск склеивается: запрос уходит после паузы, но не реже maxWait
+const runSearch = createSearchDebounce(() => load({ silent: true }), { wait: 400, maxWait: 1500 });
 
 function startEdit(record) {
   editRecord.value = record;
@@ -105,6 +115,7 @@ async function deleteRecord(id) {
 }
 
 function resetFilters() {
+  runSearch.cancel();
   search.value = '';
   filterUser.value = '';
   filterStatus.value = '';
@@ -115,6 +126,8 @@ function resetFilters() {
 }
 
 onMounted(load);
+
+onUnmounted(() => runSearch.cancel());
 </script>
 
 <template>
@@ -132,28 +145,19 @@ onMounted(load);
       <div class="row g-3">
         <div class="col-md-3">
           <label class="form-label small fw-medium">Поиск</label>
-          <input v-model="search" @input="load" type="text" class="form-control form-control-sm" placeholder="Оборудование, комментарий...">
+          <input v-model="search" @input="runSearch" type="text" class="form-control form-control-sm" placeholder="Оборудование, комментарий...">
         </div>
-        <div v-if="auth.isStaff" class="col-md-2">
+        <div v-if="auth.isAdmin" class="col-md-2">
           <label class="form-label small fw-medium">Пользователь</label>
-          <select v-model="filterUser" @change="load" class="form-select form-select-sm">
-            <option value="">Все</option>
-            <option v-for="u in refs.users" :key="u.id" :value="u.id">{{ u.full_name }}</option>
-          </select>
+          <SearchableSelect v-model="filterUser" :options="refs.users.map(u => ({ value: u.id, label: u.full_name }))" @change="load" />
         </div>
         <div class="col-md-2">
           <label class="form-label small fw-medium">Статус</label>
-          <select v-model="filterStatus" @change="load" class="form-select form-select-sm">
-            <option value="">Все</option>
-            <option v-for="s in refs.equipmentStatuses" :key="s.id" :value="s.id">{{ s.name }}</option>
-          </select>
+          <SearchableSelect v-model="filterStatus" :options="refs.equipmentStatuses.map(s => ({ value: s.id, label: s.name }))" @change="load" />
         </div>
         <div class="col-md-2">
           <label class="form-label small fw-medium">Тип</label>
-          <select v-model="filterType" @change="load" class="form-select form-select-sm">
-            <option value="">Все</option>
-            <option v-for="t in refs.equipmentTypes" :key="t.id" :value="t.id">{{ t.name }}</option>
-          </select>
+          <SearchableSelect v-model="filterType" :options="refs.equipmentTypes.map(t => ({ value: t.id, label: t.name }))" @change="load" />
         </div>
         <div class="col-md-2">
           <label class="form-label small fw-medium">Дата от</label>
@@ -181,17 +185,17 @@ onMounted(load);
               <th>Откуда</th>
               <th>Куда</th>
               <th>Комментарий</th>
-              <th v-if="auth.isStaff">Действия</th>
+              <th v-if="auth.isAdmin">Действия</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="loading">
-              <td :colspan="auth.isStaff ? 7 : 6" class="text-center py-5">
+              <td :colspan="auth.isAdmin ? 7 : 6" class="text-center py-5">
                 <div class="spinner-border text-primary"></div>
               </td>
             </tr>
             <tr v-else-if="!sortedRecords.length">
-              <td :colspan="auth.isStaff ? 7 : 6" class="text-center text-muted py-5">Записей нет</td>
+              <td :colspan="auth.isAdmin ? 7 : 6" class="text-center text-muted py-5">Записей нет</td>
             </tr>
             <tr v-for="r in sortedRecords" :key="r.id">
               <td class="small">{{ new Date(r.moved_at).toLocaleString('ru-RU') }}</td>
@@ -216,7 +220,7 @@ onMounted(load);
                 <div class="text-muted" style="font-size:.75rem">{{ r.to_location || '' }}</div>
               </td>
               <td class="small">{{ r.comment || '—' }}</td>
-              <td v-if="auth.isStaff" class="small">
+              <td v-if="auth.isAdmin" class="small">
                 <button class="btn btn-sm btn-outline-secondary" @click="startEdit(r)">
                   <i class="bi bi-pencil"></i>
                 </button>
@@ -265,7 +269,7 @@ onMounted(load);
         <div v-if="r.comment" class="mt-2 small text-muted border-top pt-2">
           <i class="bi bi-chat-text"></i> {{ r.comment }}
         </div>
-        <div v-if="auth.isStaff" class="mt-2 d-flex gap-2">
+        <div v-if="auth.isAdmin" class="mt-2 d-flex gap-2">
           <button class="btn btn-sm btn-outline-secondary" @click="startEdit(r)">
             <i class="bi bi-pencil"></i>
           </button>

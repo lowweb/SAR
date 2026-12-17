@@ -2,16 +2,10 @@ const Database = require('better-sqlite3');
 const bcrypt = require('bcryptjs');
 const path = require('path');
 
-const db = new Database(path.join(__dirname, 'sar.db'));
+const db = new Database(process.env.SAR_DB_PATH || path.join(__dirname, 'sar.db'));
 
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
-
-// SQLite LOWER()/LIKE handle only ASCII case, so Cyrillic search ("монитор" vs "Монитор")
-// fails. This function lowercases any Unicode text; use it on both sides of LIKE.
-db.function('lower_ci', { deterministic: true }, (value) =>
-  value == null ? null : String(value).toLowerCase()
-);
 
 function initialize() {
   db.exec(`
@@ -38,7 +32,7 @@ function initialize() {
       login TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL,
       full_name TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user', 'operator', 'admin')),
+      role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user', 'admin')),
       department_id INTEGER,
       email TEXT,
       created_at TEXT DEFAULT (datetime('now')),
@@ -50,7 +44,7 @@ function initialize() {
       name TEXT NOT NULL,
       serial_number TEXT,
       inventory_number TEXT,
-      barcode TEXT NOT NULL UNIQUE,
+      barcode TEXT,
       type_id INTEGER NOT NULL,
       status_id INTEGER NOT NULL,
       assigned_user_id INTEGER,
@@ -120,7 +114,8 @@ function initialize() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       inventory_id INTEGER NOT NULL,
       equipment_id INTEGER NOT NULL,
-      mark TEXT CHECK(mark IN ('present', 'shortage', 'writeoff')),
+      mark TEXT CHECK(mark IN ('present', 'shortage', 'writeoff', 'clarify')),
+      comment TEXT,
       marked_at TEXT,
       UNIQUE(inventory_id, equipment_id),
       FOREIGN KEY (inventory_id) REFERENCES inventories(id) ON DELETE CASCADE,
@@ -149,7 +144,6 @@ function initialize() {
   `);
 
   migrateStatusScopes();
-  migrateUserRoles();
 
   const userCount = db.prepare('SELECT COUNT(*) as cnt FROM users').get().cnt;
   if (userCount === 0) {
@@ -166,52 +160,119 @@ function initialize() {
     seedCartridges();
   }
 
-  // Миграция: добавить поле inventory_number и заполнить уже существующие позиции
+  // Миграция: колонка comment в inventory_items (комментарий к отметке)
+  const iiColumns = db.prepare('PRAGMA table_info(inventory_items)').all();
+  if (iiColumns.length && !iiColumns.some((c) => c.name === 'comment')) {
+    db.exec('ALTER TABLE inventory_items ADD COLUMN comment TEXT');
+  }
+
+  // Миграция: старый CHECK на mark без 'clarify' нельзя изменить через ALTER —
+  // пересоздаём таблицу inventory_items
+  const iiSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'inventory_items'").get()?.sql || '';
+  if (iiSql && !iiSql.includes('clarify')) {
+    db.pragma('foreign_keys = OFF');
+    const rebuild = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE inventory_items_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          inventory_id INTEGER NOT NULL,
+          equipment_id INTEGER NOT NULL,
+          mark TEXT CHECK(mark IN ('present', 'shortage', 'writeoff', 'clarify')),
+          comment TEXT,
+          marked_at TEXT,
+          UNIQUE(inventory_id, equipment_id),
+          FOREIGN KEY (inventory_id) REFERENCES inventories(id) ON DELETE CASCADE,
+          FOREIGN KEY (equipment_id) REFERENCES equipment(id)
+        );
+        INSERT INTO inventory_items_new (id, inventory_id, equipment_id, mark, comment, marked_at)
+          SELECT id, inventory_id, equipment_id, mark, comment, marked_at FROM inventory_items;
+        DROP TABLE inventory_items;
+        ALTER TABLE inventory_items_new RENAME TO inventory_items;
+      `);
+    });
+    rebuild();
+    db.pragma('foreign_keys = ON');
+  }
+
+  // Миграция: общий комментарий к инвентаризационной ведомости
+  const invColumns = db.prepare('PRAGMA table_info(inventories)').all();
+  if (invColumns.length && !invColumns.some((c) => c.name === 'comment')) {
+    db.exec('ALTER TABLE inventories ADD COLUMN comment TEXT');
+  }
+
+  // Миграция: добавить поле inventory_number.
+  // Номера не генерируются автоматически — их вводит пользователь при создании позиции.
   const eqColumns = db.prepare('PRAGMA table_info(equipment)').all();
   if (!eqColumns.some((c) => c.name === 'inventory_number')) {
     db.exec('ALTER TABLE equipment ADD COLUMN inventory_number TEXT');
   }
-  const unnumbered = db.prepare(
-    "SELECT id FROM equipment WHERE inventory_number IS NULL OR inventory_number = '' ORDER BY id"
-  ).all();
-  if (unnumbered.length > 0) {
-    const setNumber = db.prepare('UPDATE equipment SET inventory_number = ? WHERE id = ?');
-    const backfill = db.transaction(() => {
-      unnumbered.forEach((row, i) => {
-        setNumber.run(String(i + 1).padStart(10, '0'), row.id);
-      });
+
+  // Миграция: штрих-код оборудования перестаёт быть уникальным и обязательным.
+  // UNIQUE задан на уровне таблицы — меняется только пересозданием таблицы.
+  const eqSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'equipment'").get()?.sql || '';
+  if (/barcode\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(eqSql)) {
+    db.pragma('foreign_keys = OFF');
+    const rebuild = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE equipment_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          serial_number TEXT,
+          inventory_number TEXT,
+          barcode TEXT,
+          type_id INTEGER NOT NULL,
+          status_id INTEGER NOT NULL,
+          assigned_user_id INTEGER,
+          location TEXT,
+          notes TEXT,
+          created_at TEXT DEFAULT (datetime('now')),
+          updated_at TEXT DEFAULT (datetime('now')),
+          FOREIGN KEY (type_id) REFERENCES equipment_types(id),
+          FOREIGN KEY (status_id) REFERENCES statuses(id),
+          FOREIGN KEY (assigned_user_id) REFERENCES users(id)
+        );
+        INSERT INTO equipment_new (id, name, serial_number, inventory_number, barcode, type_id, status_id, assigned_user_id, location, notes, created_at, updated_at)
+          SELECT id, name, serial_number, inventory_number, barcode, type_id, status_id, assigned_user_id, location, notes, created_at, updated_at FROM equipment;
+        DROP TABLE equipment;
+        ALTER TABLE equipment_new RENAME TO equipment;
+      `);
     });
-    backfill();
+    rebuild();
+    db.pragma('foreign_keys = ON');
   }
+
+  migrateEquipmentInventoryNumbers();
 }
 
-// Роль 'operator': CHECK-ограничение на колонку role нельзя изменить через ALTER,
-// поэтому пересоздаём таблицу users (как и при миграции статусов).
-function migrateUserRoles() {
-  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
-  if (!row || row.sql.includes("'operator'")) return;
-  db.pragma('foreign_keys = OFF');
-  const migrate = db.transaction(() => {
-    db.exec(`
-      CREATE TABLE users_new (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        login TEXT NOT NULL UNIQUE,
-        password_hash TEXT NOT NULL,
-        full_name TEXT NOT NULL,
-        role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user', 'operator', 'admin')),
-        department_id INTEGER,
-        email TEXT,
-        created_at TEXT DEFAULT (datetime('now')),
-        FOREIGN KEY (department_id) REFERENCES departments(id)
-      );
-      INSERT INTO users_new (id, login, password_hash, full_name, role, department_id, email, created_at)
-        SELECT id, login, password_hash, full_name, role, department_id, email, created_at FROM users;
-      DROP TABLE users;
-      ALTER TABLE users_new RENAME TO users;
-    `);
-  });
-  migrate();
-  db.pragma('foreign_keys = ON');
+// Инвентарный номер уникален: дубликаты освобождаются (номер остаётся у самой старой позиции),
+// пустые строки приводятся к NULL, затем создаётся уникальный индекс.
+function migrateEquipmentInventoryNumbers() {
+  db.prepare("UPDATE equipment SET inventory_number = NULL WHERE inventory_number IS NOT NULL AND TRIM(inventory_number) = ''").run();
+
+  const duplicates = db.prepare(`
+    SELECT inventory_number AS num, MIN(id) AS keep_id, COUNT(*) AS cnt
+    FROM equipment
+    WHERE inventory_number IS NOT NULL
+    GROUP BY inventory_number
+    HAVING cnt > 1
+  `).all();
+
+  if (duplicates.length > 0) {
+    const clearOthers = db.prepare('UPDATE equipment SET inventory_number = NULL WHERE inventory_number = ? AND id <> ?');
+    const dedupe = db.transaction(() => {
+      for (const d of duplicates) clearOthers.run(d.num, d.keep_id);
+    });
+    dedupe();
+    console.warn(
+      'Инвентарные номера: у дубликатов номер очищен, оставлен у позиции с наименьшим id —',
+      duplicates.map((d) => d.num).join(', ')
+    );
+  }
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_equipment_inventory_number
+      ON equipment(inventory_number) WHERE inventory_number IS NOT NULL
+  `);
 }
 
 // Разделение справочника статусов: добавляем scope и выносим статусы,
@@ -278,7 +339,7 @@ function seed() {
   const insertType = db.prepare('INSERT INTO equipment_types (name) VALUES (?)');
   const insertStatus = db.prepare('INSERT INTO statuses (name, color, scope) VALUES (?, ?, ?)');
   const insertUser = db.prepare('INSERT INTO users (login, password_hash, full_name, role, department_id, email) VALUES (?, ?, ?, ?, ?, ?)');
-  const insertEquipment = db.prepare('INSERT INTO equipment (name, serial_number, barcode, type_id, status_id, assigned_user_id, location, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  const insertEquipment = db.prepare('INSERT INTO equipment (name, serial_number, inventory_number, barcode, type_id, status_id, assigned_user_id, location, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const insertMovement = db.prepare('INSERT INTO movement_history (equipment_id, from_user_id, to_user_id, from_status_id, to_status_id, from_location, to_location, comment, moved_at, moved_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
 
   const seedAll = db.transaction(() => {
@@ -343,7 +404,10 @@ function seed() {
       ['Монитор BenQ PD2700U', 'SN-BQ-001', '2001000000021', 2, 1, 6, 'Офис 505', null],
       ['Компьютер HP EliteDesk 800', 'SN-HP-004', '2001000000022', 1, 4, null, 'Склад', 'Списано'],
     ];
-    for (const item of items) { insertEquipment.run(...item); }
+    let invSeq = 1000000001;
+    for (const [name, serial, barcode, type_id, status_id, assigned_user_id, location, notes] of items) {
+      insertEquipment.run(name, serial, String(invSeq++), barcode, type_id, status_id, assigned_user_id, location, notes);
+    }
 
     const movements = [
       [1, null, 2, null, 1, null, 'Офис 101', 'Выдано сотруднику', '2025-01-15 09:00:00', 1],
